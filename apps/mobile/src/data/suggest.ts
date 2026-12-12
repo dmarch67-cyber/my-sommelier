@@ -1,9 +1,13 @@
 import { FunctionsHttpError } from '@supabase/supabase-js';
 
-import type { Candidate, Suggestion } from '../../../../supabase/functions/suggest-wines/prompt.ts';
+import type {
+  Candidate,
+  Suggestion,
+  Turn,
+} from '../../../../supabase/functions/suggest-wines/prompt.ts';
 import { supabase } from '../lib/supabase';
 
-export type { Candidate, Suggestion };
+export type { Candidate, Suggestion, Turn };
 
 export class SuggestError extends Error {
   constructor(
@@ -21,9 +25,16 @@ export async function askSommelier(
   candidates: Candidate[],
   /** The owner's palate in a few sentences (logic/palate.ts palateText). */
   palate?: string,
+  /** Earlier questions in the same conversation, oldest first. */
+  history: Turn[] = [],
 ): Promise<Suggestion> {
   const { data, error } = await supabase.functions.invoke<Suggestion>('suggest-wines', {
-    body: { ask, candidates, ...(palate ? { palate } : {}) },
+    body: {
+      ask,
+      candidates,
+      ...(palate ? { palate } : {}),
+      ...(history.length ? { history } : {}),
+    },
   });
   if (error) {
     if (error instanceof FunctionsHttpError) {
@@ -42,5 +53,9 @@ export async function askSommelier(
   if (!data || !Array.isArray(data.picks)) {
     throw new SuggestError('The sommelier gave an unclear answer. Try again.');
   }
-  return { picks: data.picks, note: data.note ?? null };
+  return {
+    picks: data.picks,
+    note: data.note ?? null,
+    answer: typeof data.answer === 'string' && data.answer ? data.answer : null,
+  };
 }

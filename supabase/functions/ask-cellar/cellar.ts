@@ -597,7 +597,44 @@ How to answer:
 - If nothing matches, say so plainly and suggest the closest thing they do have.
 - "wine_ids": the ids of up to ${MAX_CARDS} wines you name or recommend, best first, so the app can show them first. Use ids exactly as find_wines returned them.
 - "list_lookup": whenever the answer is about wines in the cellar (a count, a set like "your Bordeaux in Paris", or picks from a wider search like "your best Pinots"), the lookup_number of the find_wines call whose matches the owner would want to browse. The app lists those wines under your answer (25 at first, all on request), with your wine_ids first. If you give a number of wines, it must equal that lookup's matched.wines. Null only when the answer is not about wines in the cellar.
-- Answer exactly what was asked. If they ask which wines end in 2027, count only windows ending in 2027 (window_ends_from and window_ends_to both 2027), not earlier ones.`;
+- Answer exactly what was asked. If they ask which wines end in 2027, count only windows ending in 2027 (window_ends_from and window_ends_to both 2027), not earlier ones.
+
+Conversations:
+- The owner may ask follow-ups. When earlier turns are given, the latest question builds on them: "and in Paris?", "which of those is oldest?", "tell me more about the second one" refer to what was just discussed. Carry over the subject, cellar and wines unless they change it. Still check every fact with the tools; earlier answers are context, not data.`;
+
+/** One earlier question and answer in the same conversation, oldest first. */
+export type Turn = {
+  question: string;
+  answer: string;
+  /** The wines shown then: "id | 2015 Saxum Paderewski". */
+  picks: string[];
+};
+
+/** Earlier turns sent per question; older ones are dropped. */
+export const MAX_TURNS = 5;
+
+/** Earlier turns from the app, cleaned and capped to the latest MAX_TURNS. */
+export function cleanHistory(v: unknown): Turn[] {
+  if (!Array.isArray(v)) return [];
+  const str = (x: unknown, max: number) =>
+    typeof x === 'string' ? x.replace(/\s+/g, ' ').trim().slice(0, max) : '';
+  const turns: Turn[] = [];
+  for (const t of v) {
+    if (!t || typeof t !== 'object') continue;
+    const o = t as Record<string, unknown>;
+    const question = str(o.question, 500);
+    if (!question) continue;
+    turns.push({
+      question,
+      answer: str(o.answer, 1000),
+      picks: (Array.isArray(o.picks) ? o.picks : [])
+        .slice(0, 12)
+        .map((p) => str(p, 160))
+        .filter(Boolean),
+    });
+  }
+  return turns.slice(-MAX_TURNS);
+}
 
 export function contextText(opts: {
   question: string;
@@ -605,13 +642,22 @@ export function contextText(opts: {
   lookingAt: string | null;
   year: number;
   palate?: string;
+  history?: Turn[];
 }): string {
+  const earlier = (opts.history ?? []).map(
+    (t) =>
+      `They asked: ${t.question}\nYou answered: ${t.answer}${
+        t.picks.length ? `\nWines you showed (id | wine): ${t.picks.join('; ')}` : ''
+      }`,
+  );
   const looking = opts.lookingAt ? `the ${opts.lookingAt} cellar` : 'all cellars together';
   return `This year: ${opts.year}.
 Their cellars: ${opts.cellars.join(', ') || 'none'}.
 They are looking at: ${looking}.
-${opts.palate ? `Their palate: ${opts.palate}\n` : ''}
-Question: ${opts.question}`;
+${opts.palate ? `Their palate: ${opts.palate}\n` : ''}${
+    earlier.length ? `\nEarlier in this conversation, oldest first:\n${earlier.join('\n\n')}\n` : ''
+  }
+${earlier.length ? 'Follow-up question' : 'Question'}: ${opts.question}`;
 }
 
 /**

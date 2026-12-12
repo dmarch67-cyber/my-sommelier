@@ -1,6 +1,6 @@
 import { FunctionsHttpError } from '@supabase/supabase-js';
 
-import type { Answer, AskRow } from '../../../../supabase/functions/ask-cellar/cellar.ts';
+import type { Answer, AskRow, Turn } from '../../../../supabase/functions/ask-cellar/cellar.ts';
 import { supabase } from '../lib/supabase';
 
 export type { Answer };
@@ -24,6 +24,8 @@ export async function askCellar(input: {
   lookingAt: string | null;
   year: number;
   palate?: string;
+  /** Earlier questions in the same conversation, oldest first. */
+  history?: Turn[];
 }): Promise<Answer> {
   const { data, error } = await supabase.functions.invoke<Answer>('ask-cellar', {
     body: {
@@ -33,6 +35,7 @@ export async function askCellar(input: {
       looking_at: input.lookingAt,
       year: input.year,
       ...(input.palate ? { palate: input.palate } : {}),
+      ...(input.history?.length ? { history: input.history } : {}),
     },
   });
   if (error) {

@@ -302,7 +302,10 @@ const STOP = new Set(
   special occasion glass little bit not too very really quite tonights well nicely perfect
   perfectly match matches matching suggest suggestion recommend recommendation recommendations
   pick choose need looking look find one two couple great lovely tasty also maybe idea ideas
-  there this these those them our us its than then just`.split(/\s+/),
+  there this these those them our us its than then just about instead tell more less else other
+  another rather second third first fourth last narrow down between compare versus vs ones how why`.split(
+    /\s+/,
+  ),
 );
 
 function tokens(text: string): string[] {

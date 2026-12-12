@@ -3,6 +3,7 @@ import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { ConversationBar, useForgetWhenAway, YouAsked } from '../../components/Conversation';
 import { LabelArt } from '../../components/LabelArt';
 import { RipenessBar } from '../../components/RipenessBar';
 import { SearchBar } from '../../components/SearchBar';
@@ -27,8 +28,10 @@ import {
 } from '../../logic/cellar';
 import { ANSWER_PAGE, answerWineIds, buildAskRows, looksLikeQuestion } from '../../logic/ask';
 import { palateText } from '../../logic/palate';
+import { MAX_TURNS, wineLine } from '../../logic/conversation';
 
 type AskState = {
+  id: number;
   question: string;
   status: 'loading' | 'done' | 'error';
   answer?: Answer;
@@ -45,7 +48,11 @@ export default function CellarScreen() {
   const data = useCellarData();
   const [filter, setFilter] = useLastCellar(data.cellars.map((c) => c.id));
   const [query, setQuery] = useState('');
-  const [ask, setAsk] = useState<AskState | null>(null);
+  // The conversation, oldest first; the latest question is the one on screen.
+  const [turns, setTurns] = useState<AskState[]>([]);
+  const turnsRef = useRef(turns);
+  turnsRef.current = turns;
+  const ask = turns.length ? turns[turns.length - 1] : null;
   const [showAllAnswer, setShowAllAnswer] = useState(false);
   const askSeq = useRef(0);
   const [sort, setSort] = useState<SortKey>('ready');
@@ -102,16 +109,35 @@ export default function CellarScreen() {
     [ask, everywhere],
   );
 
-  const changeQuery = useCallback((text: string) => {
-    setQuery(text);
-    setAsk((a) => (a && a.question !== text.trim() ? null : a));
+  // While a conversation is going, typing writes the next follow-up and leaves the answer up.
+  const changeQuery = useCallback((text: string) => setQuery(text), []);
+
+  const forget = useCallback(() => {
+    askSeq.current++;
+    setTurns([]);
+    setQuery('');
   }, []);
+  useForgetWhenAway(forget);
 
   const runAsk = useCallback(
     async (question: string) => {
       const seq = ++askSeq.current;
+      const id = seq;
+      const prior = turnsRef.current.filter((t) => t.status === 'done');
+      const history = prior.slice(-MAX_TURNS).map((t) => ({
+        question: t.question,
+        answer: t.answer?.answer ?? '',
+        picks: (t.answer?.wine_ids ?? [])
+          .map((w) => everywhere.get(w))
+          .filter((i): i is CellarItem => !!i)
+          .map(wineLine),
+      }));
       setShowAllAnswer(false);
-      setAsk({ question, status: 'loading' });
+      setQuery('');
+      setTurns([...prior, { id, question, status: 'loading' }]);
+      const settle = (t: AskState) => {
+        if (seq === askSeq.current) setTurns((ts) => ts.map((x) => (x.id === id ? t : x)));
+      };
       try {
         const answer = await askCellar({
           question,
@@ -128,26 +154,30 @@ export default function CellarScreen() {
           lookingAt: showAll ? null : (data.cellars.find((c) => c.id === filter)?.name ?? null),
           year,
           palate: palateText(data.palate),
+          history,
         });
-        if (seq === askSeq.current) setAsk({ question, status: 'done', answer });
+        settle({ id, question, status: 'done', answer });
       } catch (e: unknown) {
-        if (seq !== askSeq.current) return;
-        setAsk({
+        settle({
+          id,
           question,
           status: 'error',
           error: e instanceof AskError ? e.message : 'Something went wrong asking the sommelier.',
         });
       }
     },
-    [data, filter, showAll, year],
+    [data, filter, showAll, year, everywhere],
   );
 
   // Enter, or the end of speaking: answer it if it reads like a question.
   const submit = useCallback(
     (text: string) => {
       const q = text.trim();
+      if (!q) return;
+      // In a conversation, anything sent is a follow-up.
+      if (turnsRef.current.length) return runAsk(q);
       // A wine name found in any cellar stays a name search.
-      if (!q || !looksLikeQuestion(q, search([...everywhere.values()], q).length)) return;
+      if (!looksLikeQuestion(q, search([...everywhere.values()], q).length)) return;
       if (ask && ask.question === q && ask.status !== 'error') return;
       runAsk(q);
     },
@@ -244,10 +274,35 @@ export default function CellarScreen() {
         value={query}
         onChange={changeQuery}
         onSubmit={submit}
-        placeholder="Search a wine, or ask a question"
+        placeholder={ask ? 'Ask a follow-up…' : 'Search a wine, or ask a question'}
       />
 
-      {ask ? <AnswerCard ask={ask} onRetry={() => runAsk(ask.question)} /> : null}
+      {ask ? (
+        <ConversationBar
+          earlier={turns
+            .slice(0, -1)
+            .filter((t) => t.status === 'done')
+            .map((t) => ({
+              key: t.id,
+              question: t.question,
+              answer: t.answer?.answer ?? '',
+              wines: (t.answer?.wine_ids ?? [])
+                .map((w) => everywhere.get(w))
+                .filter((i): i is CellarItem => !!i)
+                .map((i) => ({ id: i.vintageId, label: `${i.vintage ?? 'NV'} ${i.wineName}` })),
+            }))}
+          onNew={forget}
+        />
+      ) : null}
+      {ask ? (
+        <AnswerCard
+          ask={ask}
+          onRetry={() => {
+            turnsRef.current = turnsRef.current.slice(0, -1);
+            runAsk(ask.question);
+          }}
+        />
+      ) : null}
       {ask?.status === 'done' && ask.answer?.list_ids && answerItems.length > 0 ? (
         <T variant="caption" style={styles.listCaption}>
           {answerItems.length === 1
@@ -352,6 +407,7 @@ export default function CellarScreen() {
 function AnswerCard({ ask, onRetry }: { ask: AskState; onRetry: () => void }) {
   return (
     <View style={styles.answer} accessibilityLiveRegion="polite">
+      <YouAsked question={ask.question} />
       {ask.status === 'loading' ? (
         <View style={styles.answerLoading}>
           <ActivityIndicator color={colors.accent} />
@@ -519,6 +575,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     padding: space.lg,
     marginBottom: space.sm,
+    gap: space.xs,
   },
   answerLoading: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
   answerText: { lineHeight: 24 },

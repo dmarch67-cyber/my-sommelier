@@ -16,7 +16,9 @@ import { RipenessBar } from '../../components/RipenessBar';
 import { Button, Chip, T } from '../../components/ui';
 import { useCellarData } from '../../data/CellarData';
 import { useLastCellar } from '../../data/lastCellar';
-import { askSommelier, SuggestError, type Suggestion } from '../../data/suggest';
+import { ConversationBar, useForgetWhenAway, YouAsked } from '../../components/Conversation';
+import { askSommelier, SuggestError, type Suggestion, type Turn } from '../../data/suggest';
+import { conversationAsk, conversationPicks, MAX_TURNS, wineLine } from '../../logic/conversation';
 import { palateText } from '../../logic/palate';
 import { MAX_CONTENT_WIDTH, colors, fonts, radius, space } from '../../lib/theme';
 import { useVoiceInput } from '../../lib/voice';
@@ -33,6 +35,7 @@ import {
   COLOUR_CHIPS,
   parseAsk,
   recommend,
+  type Ask,
   styleLine,
   toCandidate,
   type Pick,
@@ -54,18 +57,26 @@ const READY_COLOR: Record<ReadyState, string> = {
   unknown: colors.textMuted,
 };
 
-type Asked =
-  | { state: 'idle' }
-  | { state: 'asking'; key: string; ask: string }
+/** One question in the conversation and the sommelier's answer to it. */
+type Asked = {
+  id: number;
+  question: string;
+  /** Every question so far, this one last: what the bottles are chosen for. */
+  questions: string[];
+  /** Earlier turns as sent to the sommelier with this question. */
+  history: Turn[];
+  /** Bottles picked in earlier turns, latest first, so a follow-up can narrow them down. */
+  earlierIds: string[];
+} & (
+  | { state: 'asking' }
   | {
       state: 'done';
-      key: string;
-      ask: string;
       suggestion: Suggestion;
       /** "More suggestions": fetching, nothing new left, or failed. */
       more?: 'loading' | 'none' | 'error';
     }
-  | { state: 'error'; key: string; message: string };
+  | { state: 'error'; message: string }
+);
 
 export default function TonightScreen() {
   const data = useCellarData();
@@ -75,7 +86,11 @@ export default function TonightScreen() {
   const [body, setBody] = useState<StyleBody | null>(null);
   const [shown, setShown] = useState(PAGE);
   const [picker, setPicker] = useState(false);
-  const [asked, setAsked] = useState<Asked>({ state: 'idle' });
+  // The conversation, oldest first. Only the latest answer is shown in full.
+  const [turns, setTurns] = useState<Asked[]>([]);
+  const turnsRef = useRef(turns);
+  turnsRef.current = turns;
+  const nextId = useRef(1);
   const [sommelierOff, setSommelierOff] = useState(false);
   const year = new Date().getFullYear();
 
@@ -87,7 +102,12 @@ export default function TonightScreen() {
     () => groupInventory(data.inventory, ALL_CELLARS, data.bestScores),
     [data.inventory, data.bestScores],
   );
-  const ask = useMemo(() => parseAsk(text), [text]);
+  // What the list below is chosen for: the conversation so far plus anything being typed.
+  const askedSoFar = useMemo(
+    () => turns.filter((t) => t.state !== 'error').map((t) => t.question),
+    [turns],
+  );
+  const ask = useMemo(() => conversationAsk([...askedSoFar, text]), [askedSoFar, text]);
   const result = useMemo(
     () =>
       recommend(items, {
@@ -106,107 +126,141 @@ export default function TonightScreen() {
   // Back to the first page whenever the question changes.
   useEffect(() => setShown(PAGE), [text, colour, body, filter]);
 
-  // The sommelier's answer belongs to one question in one cellar with one set of chips.
-  const askKey = `${text.trim()}|${colour}|${body}|${filter}`;
-  const current = asked.state !== 'idle' && asked.key === askKey ? asked : null;
+  const current = turns.length ? turns[turns.length - 1] : null;
 
-  /** The bottles the sommelier chooses from, best first, leaving out ones already suggested. */
-  const candidatesFor = useCallback(
-    (q: string, skip: Set<string> = new Set()) =>
+  // Every ready bottle in this cellar, for readiness labels on any pick.
+  const everyPick = useMemo(
+    () =>
       recommend(items, {
         year,
-        colour,
-        body,
-        ask: parseAsk(q),
+        colour: null,
+        body: null,
+        ask: parseAsk(''),
         everywhere,
         maturity: data.maturity,
         notes: data.notes,
         palate: data.palate,
-      })
-        .picks.filter((p) => !p.ready.excluded && !skip.has(p.item.vintageId))
-        .slice(0, SOMMELIER_CANDIDATES)
-        .map(toCandidate),
+      }).picks,
+    [items, year, everywhere, data.maturity, data.notes, data.palate],
+  );
+
+  /** Ranks this cellar for an ask, with the colour and body chips or without. */
+  const run = useCallback(
+    (a: Ask, chips: boolean) =>
+      recommend(items, {
+        year,
+        colour: chips ? colour : null,
+        body: chips ? body : null,
+        ask: a,
+        everywhere,
+        maturity: data.maturity,
+        notes: data.notes,
+        palate: data.palate,
+      }).picks,
     [items, year, colour, body, everywhere, data.maturity, data.notes, data.palate],
   );
 
+  const forget = useCallback(() => {
+    setTurns([]);
+    setText('');
+  }, []);
+  useForgetWhenAway(forget);
+  // Another cellar means other bottles: start over.
+  useEffect(forget, [filter, forget]);
+
   const askNow = useCallback(
-    async (question: string) => {
+    async (question: string, fresh = false) => {
       const q = question.trim();
       if (!q || sommelierOff) return;
-      const key = `${q}|${colour}|${body}|${filter}`;
-      const candidates = recommend(items, {
-        year,
-        colour,
-        body,
-        ask: parseAsk(q),
-        everywhere,
-        maturity: data.maturity,
-        notes: data.notes,
-        palate: data.palate,
-      })
-        .picks.filter((p) => !p.ready.excluded)
-        .slice(0, SOMMELIER_CANDIDATES)
-        .map(toCandidate);
+      const byVintage = new Map(items.map((i) => [i.vintageId, i]));
+      const prior = fresh ? [] : turnsRef.current.filter((t) => t.state === 'done');
+      const history: Turn[] = prior.slice(-MAX_TURNS).map((t) => ({
+        question: t.question,
+        answer: t.suggestion.answer ?? t.suggestion.note ?? '',
+        picks: t.suggestion.picks
+          .map((p) => byVintage.get(p.id))
+          .filter((i): i is CellarItem => !!i)
+          .map(wineLine),
+      }));
+      const earlierIds = [...prior].reverse().flatMap((t) => t.suggestion.picks.map((p) => p.id));
+      const questions = [...prior.map((t) => t.question), q];
+      const candidates = conversationPicks({
+        questions,
+        earlierIds,
+        run,
+        limit: SOMMELIER_CANDIDATES,
+      }).map(toCandidate);
       if (candidates.length === 0) return;
-      setAsked({ state: 'asking', key, ask: q });
+      const id = nextId.current++;
+      const base = { id, question: q, questions, history, earlierIds };
+      setTurns([...prior, { ...base, state: 'asking' }]);
+      setText('');
+      const update = (t: Asked) => setTurns((ts) => ts.map((x) => (x.id === id ? t : x)));
       try {
-        const suggestion = await askSommelier(q, candidates, palateText(data.palate));
-        setAsked((a) =>
-          a.state === 'asking' && a.key === key ? { state: 'done', key, ask: q, suggestion } : a,
-        );
+        const suggestion = await askSommelier(q, candidates, palateText(data.palate), history);
+        update({ ...base, state: 'done', suggestion });
       } catch (e) {
         if (e instanceof SuggestError && e.unavailable) {
           setSommelierOff(true);
-          setAsked({ state: 'idle' });
+          setTurns(prior);
           return;
         }
         const message = e instanceof Error ? e.message : 'The sommelier isn’t available right now.';
-        setAsked((a) =>
-          a.state === 'asking' && a.key === key ? { state: 'error', key, message } : a,
-        );
+        update({ ...base, state: 'error', message });
       }
     },
-    [
-      colour,
-      body,
-      filter,
-      items,
-      everywhere,
-      year,
-      data.maturity,
-      data.notes,
-      data.palate,
-      sommelierOff,
-    ],
+    [items, run, data.palate, sommelierOff],
   );
 
-  // "More suggestions": the next few bottles for the same ask, never repeating.
+  // "More suggestions": the next few bottles for the latest question, never repeating.
   const askMore = useCallback(async () => {
-    if (asked.state !== 'done' || asked.more === 'loading') return;
-    const { key, ask: q } = asked;
-    const already = new Set(asked.suggestion.picks.map((p) => p.id));
-    const candidates = candidatesFor(q, already);
-    if (candidates.length === 0) {
-      setAsked((a) => (a.state === 'done' && a.key === key ? { ...a, more: 'none' } : a));
-      return;
-    }
-    setAsked((a) => (a.state === 'done' && a.key === key ? { ...a, more: 'loading' } : a));
+    const turn = turnsRef.current[turnsRef.current.length - 1];
+    if (!turn || turn.state !== 'done' || turn.more === 'loading') return;
+    const id = turn.id;
+    const patch = (more: Partial<Extract<Asked, { state: 'done' }>>) =>
+      setTurns((ts) => ts.map((t) => (t.id === id && t.state === 'done' ? { ...t, ...more } : t)));
+    const already = new Set(turn.suggestion.picks.map((p) => p.id));
+    const candidates = conversationPicks({
+      questions: turn.questions,
+      earlierIds: turn.earlierIds,
+      run,
+      skip: already,
+      limit: SOMMELIER_CANDIDATES,
+    }).map(toCandidate);
+    if (candidates.length === 0) return patch({ more: 'none' });
+    patch({ more: 'loading' });
     try {
-      const next = await askSommelier(q, candidates, palateText(data.palate));
+      const next = await askSommelier(
+        turn.question,
+        candidates,
+        palateText(data.palate),
+        turn.history,
+      );
       const fresh = next.picks.filter((p) => !already.has(p.id));
-      setAsked((a) =>
-        a.state === 'done' && a.key === key
-          ? {
-              ...a,
-              suggestion: { ...a.suggestion, picks: [...a.suggestion.picks, ...fresh] },
-              more: fresh.length ? undefined : 'none',
-            }
-          : a,
+      setTurns((ts) =>
+        ts.map((t) =>
+          t.id === id && t.state === 'done'
+            ? {
+                ...t,
+                suggestion: { ...t.suggestion, picks: [...t.suggestion.picks, ...fresh] },
+                more: fresh.length ? undefined : 'none',
+              }
+            : t,
+        ),
       );
     } catch {
-      setAsked((a) => (a.state === 'done' && a.key === key ? { ...a, more: 'error' } : a));
+      patch({ more: 'error' });
     }
-  }, [asked, candidatesFor, data.palate]);
+  }, [run, data.palate]);
+
+  /** Asks the failed question again, in the same place in the conversation. */
+  const retry = useCallback(() => {
+    const turn = turnsRef.current[turnsRef.current.length - 1];
+    if (!turn) return;
+    setTurns((ts) => ts.slice(0, -1));
+    turnsRef.current = turnsRef.current.slice(0, -1);
+    askNow(turn.question);
+  }, [askNow]);
 
   // A dish tapped on a Wine page arrives as ?ask=…: type it in and ask.
   const { ask: askParam } = useLocalSearchParams<{ ask?: string }>();
@@ -218,8 +272,7 @@ export default function TonightScreen() {
     handledAsk.current = q;
     setColour(null);
     setBody(null);
-    setText(q);
-    askNow(q);
+    askNow(q, true);
     router.setParams({ ask: undefined });
   }, [askParam, ready, askNow]);
 
@@ -261,7 +314,28 @@ export default function TonightScreen() {
           .map((p) => ({ item: byId.get(p.id), why: p.why }))
           .filter((p): p is { item: CellarItem; why: string } => !!p.item)
       : [];
-  const readyById = new Map(result.picks.map((p) => [p.item.vintageId, p]));
+  const readyById = new Map(
+    [...everyPick, ...result.picks].map((p) => [p.item.vintageId, p] as const),
+  );
+  const earlier = turns
+    .slice(0, -1)
+    .filter((t): t is Extract<Asked, { state: 'done' }> => t.state === 'done')
+    .map((t) => ({
+      key: t.id,
+      question: t.question,
+      answer:
+        t.suggestion.answer ??
+        t.suggestion.note ??
+        t.suggestion.picks
+          .map((p) => byId.get(p.id))
+          .filter((i): i is CellarItem => !!i)
+          .map((i) => `${i.vintage ?? 'NV'} ${i.wineName}`)
+          .join(', '),
+      wines: t.suggestion.picks
+        .map((p) => byId.get(p.id))
+        .filter((i): i is CellarItem => !!i)
+        .map((i) => ({ id: i.vintageId, label: `${i.vintage ?? 'NV'} ${i.wineName}` })),
+    }));
   const list = result.picks.slice(0, shown);
 
   return (
@@ -315,7 +389,7 @@ export default function TonightScreen() {
           onChange={setText}
           onAsk={askNow}
           canAsk={!sommelierOff}
-          answered={current !== null}
+          followUp={turns.length > 0}
         />
 
         <View style={styles.chipRows}>
@@ -399,13 +473,14 @@ export default function TonightScreen() {
           </View>
         ))}
 
+        {current && <ConversationBar earlier={earlier} onNew={forget} />}
+
         {current && (
           <SommelierCard
             asked={current}
             picks={sommelierPicks}
             readyById={readyById}
-            year={year}
-            onRetry={() => askNow(text)}
+            onRetry={retry}
             onMore={askMore}
           />
         )}
@@ -503,14 +578,14 @@ function AskBar({
   onChange,
   onAsk,
   canAsk,
-  answered,
+  followUp,
 }: {
   value: string;
   onChange: (t: string) => void;
   onAsk: (t: string) => void;
   canAsk: boolean;
-  /** The sommelier already has (or is working on) this question. */
-  answered: boolean;
+  /** A conversation is under way: the next ask is a follow-up. */
+  followUp: boolean;
 }) {
   const latest = useRef(value);
   latest.current = value;
@@ -536,7 +611,13 @@ function AskBar({
           value={value}
           onChangeText={onChange}
           onSubmitEditing={() => onAsk(value)}
-          placeholder={voice.listening ? 'Listening…' : 'What are you eating, or in the mood for?'}
+          placeholder={
+            voice.listening
+              ? 'Listening…'
+              : followUp && canAsk
+                ? 'Ask a follow-up…'
+                : 'What are you eating, or in the mood for?'
+          }
           placeholderTextColor={colors.textFaint}
           style={styles.askInput}
           returnKeyType={canAsk ? 'send' : 'done'}
@@ -566,9 +647,9 @@ function AskBar({
         <T variant="caption" style={{ marginLeft: space.md }}>
           {voice.message}
         </T>
-      ) : value.trim() && canAsk && !answered ? (
+      ) : value.trim() && canAsk ? (
         <T variant="caption" style={{ marginLeft: space.md }}>
-          Press Enter to ask your sommelier.
+          {followUp ? 'Press Enter to ask a follow-up.' : 'Press Enter to ask your sommelier.'}
         </T>
       ) : null}
     </View>
@@ -579,14 +660,12 @@ function SommelierCard({
   asked,
   picks,
   readyById,
-  year,
   onRetry,
   onMore,
 }: {
-  asked: Exclude<Asked, { state: 'idle' }>;
+  asked: Asked;
   picks: { item: CellarItem; why: string }[];
   readyById: Map<string, Pick>;
-  year: number;
   onRetry: () => void;
   onMore: () => void;
 }) {
@@ -595,6 +674,7 @@ function SommelierCard({
       <T variant="overline" style={{ color: colors.accent }}>
         Your sommelier suggests
       </T>
+      <YouAsked question={asked.question} />
       {asked.state === 'asking' && (
         <View style={styles.thinking}>
           <ActivityIndicator color={colors.accent} />
@@ -613,11 +693,17 @@ function SommelierCard({
       )}
       {asked.state === 'done' && (
         <View style={{ gap: space.md }}>
-          {picks.length === 0 && (
+          {picks.length === 0 ? (
             <T variant="body">
-              {asked.suggestion.note ?? 'Nothing in this cellar fits that well.'}
+              {asked.suggestion.answer ??
+                asked.suggestion.note ??
+                'Nothing in this cellar fits that well.'}
             </T>
-          )}
+          ) : asked.suggestion.answer ? (
+            <T variant="body" style={{ color: colors.text }}>
+              {asked.suggestion.answer}
+            </T>
+          ) : null}
           {picks.map(({ item, why }) => {
             const ready = readyById.get(item.vintageId);
             return (
