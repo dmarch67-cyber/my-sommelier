@@ -376,3 +376,25 @@ test('without a wine name, young wines stay off Tonight', () => {
   const plain = recommend([young], { year: YEAR, colour: null, body: null, ask: none });
   assert.equal(plain.picks.length, 0);
 });
+
+test('a magnum ask keeps only wines held in magnums, and still finds the wine by name', () => {
+  const a = parseAsk('I want to bring a magnum of Saxum to a party');
+  assert.equal(a.magnum, true);
+  assert.ok(a.words.includes('saxum'));
+  assert.ok(!a.words.some((w) => w.startsWith('magnum')));
+  assert.equal(parseAsk('Saxum tonight').magnum, undefined);
+  assert.equal(parseAsk('something in large format').magnum, true);
+
+  const bottle = item({ wineName: 'Saxum James Berry', bottles: 3 });
+  const mag = item({ wineName: 'Saxum Booker', bottles: 2, magnums: 1 });
+  const other = item({ wineName: 'Other Syrah', magnums: 1 });
+  const r = recommend([bottle, mag, other], { year: YEAR, colour: null, body: null, ask: a });
+  assert.deepEqual(
+    r.picks.map((p) => p.item),
+    [mag],
+  );
+
+  // No magnums of it: the bottles stay, so the sommelier can say there are none.
+  const none = recommend([bottle], { year: YEAR, colour: null, body: null, ask: a });
+  assert.equal(none.picks.length, 1);
+});

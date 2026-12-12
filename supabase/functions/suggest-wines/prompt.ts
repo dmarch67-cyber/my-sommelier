@@ -21,7 +21,11 @@ export type Candidate = {
   /** "At its peak", "Drink soon"... */
   ready: string;
   score: string | null;
+  /** Physical bottles of any size; magnums and other sizes are counted in it. */
   bottles: number;
+  /** How many of those are magnums (1.5 L), and how many another non-750 ml size. */
+  magnums?: number;
+  other_sizes?: number;
 };
 
 export type Suggestion = { picks: { id: string; why: string }[]; note: string | null };
@@ -51,10 +55,19 @@ Rules:
 - Pick up to ${MAX_PICKS} bottles, best first. Fewer is fine when only one or two truly fit.
 - Weigh, in this order: what suits the food or mood they describe; how ready the bottle is tonight (prefer "Drink soon" and "At its peak"; avoid "Drink up: past its window" unless it clearly fits); quality (score).
 - If they name a style, region, grape or occasion, honour it.
+- Bottle sizes: the last column counts every bottle; magnums and other sizes are noted after it ("3 btl incl. 1 magnum"). A bottle with no size noted is a standard 750 ml. If they ask for a magnum or a large format, pick only bottles that include one, and mention the magnum in "why". If none listed has one, return no picks and say so in "note".
 - When the owner's palate is given, prefer bottles that fit it, as a tie-breaker after food and readiness. If they ask to be surprised, choose good bottles outside their usual favourites instead. Never mention the profile itself.
 - "why" is one short sentence (under 20 words) in plain, warm language a non-expert enjoys: why this bottle with this dish tonight. No scores, no drinking-window years, no source names.
 - "note" is optional: one short sentence of serving advice that applies to the whole answer (decanting, temperature), or null.
 - If the ask is not about choosing a wine to drink, return no picks and a short friendly note.`;
+
+function sizeNote(c: Candidate): string {
+  const parts = [
+    c.magnums ? `${c.magnums} magnum${c.magnums === 1 ? '' : 's'}` : '',
+    c.other_sizes ? `${c.other_sizes} other size` : '',
+  ].filter(Boolean);
+  return parts.length ? ` incl. ${parts.join(', ')}` : '';
+}
 
 function line(c: Candidate): string {
   return [
@@ -65,7 +78,7 @@ function line(c: Candidate): string {
     c.grapes.join('/'),
     c.ready,
     c.score ? `${c.score} pts` : '',
-    `${c.bottles} btl`,
+    `${c.bottles} btl${sizeNote(c)}`,
   ].join(' | ');
 }
 
@@ -73,7 +86,7 @@ export function userText(ask: string, candidates: Candidate[], palate?: string):
   const taste = palate ? `\nThe owner's palate: ${palate}\n` : '';
   return `Tonight's ask: ${ask}
 ${taste}
-Bottles to choose from (id | wine | place | style | grapes | readiness | score | bottles):
+Bottles to choose from (id | wine | place | style | grapes | readiness | score | bottles and sizes):
 ${candidates.map(line).join('\n')}`;
 }
 
@@ -88,6 +101,8 @@ export function cleanCandidate(c: unknown): Candidate | null {
           .trim()
           .slice(0, max)
       : '';
+  const count = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0;
   if (typeof o.id !== 'string' || !o.id || typeof o.name !== 'string' || !o.name) return null;
   return {
     id: str(o.id, 64),
@@ -105,7 +120,9 @@ export function cleanCandidate(c: unknown): Candidate | null {
     window: str(o.window, 20),
     ready: str(o.ready, 40),
     score: str(o.score, 12) || null,
-    bottles: typeof o.bottles === 'number' ? Math.max(0, Math.round(o.bottles)) : 0,
+    bottles: count(o.bottles),
+    magnums: count(o.magnums),
+    other_sizes: count(o.other_sizes),
   };
 }
 
