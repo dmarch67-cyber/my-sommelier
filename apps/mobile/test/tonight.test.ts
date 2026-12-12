@@ -216,8 +216,9 @@ test('styleLine', () => {
 });
 
 test('sommelier answers keep only bottles that were offered', async () => {
-  const { cleanSuggestion, cleanCandidate, userText } =
-    await import('../../../supabase/functions/suggest-wines/prompt.ts');
+  const { cleanSuggestion, cleanCandidate, userText } = await import(
+    '../../../supabase/functions/suggest-wines/prompt.ts'
+  );
   const offered = [cleanCandidate({ id: 'v1', name: 'Ridge | Monte\nBello', bottles: 2 })!];
   assert.equal(offered[0].name, 'Ridge Monte Bello');
   assert.equal(cleanCandidate({ id: '', name: 'x' }), null);
