@@ -20,7 +20,14 @@ import { askSommelier, SuggestError, type Suggestion } from '../../data/suggest'
 import { palateText } from '../../logic/palate';
 import { MAX_CONTENT_WIDTH, colors, fonts, radius, space } from '../../lib/theme';
 import { useVoiceInput } from '../../lib/voice';
-import { ALL_CELLARS, groupInventory, plural, ripeness, type CellarItem } from '../../logic/cellar';
+import {
+  ALL_CELLARS,
+  countsLine,
+  groupInventory,
+  plural,
+  ripeness,
+  type CellarItem,
+} from '../../logic/cellar';
 import {
   BODY_CHIPS,
   COLOUR_CHIPS,
@@ -640,7 +647,7 @@ function SommelierCard({
                   <T variant="caption">
                     {[
                       ready?.ready.label,
-                      plural(item.bottles, 'bottle'),
+                      countsLine({ bottles: item.bottles, magnums: item.magnums, onOrder: 0 }),
                       item.scoreText && `${item.scoreText} pts`,
                     ]
                       .filter(Boolean)
@@ -687,7 +694,7 @@ const PickCard = memo(function PickCard({
   const r = ripeness(item.drinkFrom, item.drinkTo, year);
   const facts = [
     item.region ?? item.appellation ?? item.country,
-    plural(item.bottles, 'bottle'),
+    countsLine({ bottles: item.bottles, magnums: item.magnums, onOrder: 0 }),
     item.scoreText && `${item.scoreText} pts`,
     showCellars ? item.cellarNames.join(', ') : null,
   ].filter(Boolean);

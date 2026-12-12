@@ -239,7 +239,12 @@ export type Ask = {
   words: string[];
   /** "Surprise me": step outside the owner's usual palate. */
   surprise?: boolean;
+  /** "Bring a magnum of Saxum": only bottles held in magnums (or larger). */
+  magnum?: boolean;
 };
+
+/** Words that ask for a magnum or another large bottle. Taken out before the name search. */
+const MAGNUM_ASK = /\b(magnums?|large formats?|large bottles?|big bottles?)\b/;
 
 const COLOUR_WORDS: Record<string, StyleColour> = {
   red: 'red',
@@ -308,7 +313,10 @@ function tokens(text: string): string[] {
 }
 
 /** Reads a typed or spoken ask: "lamb chops, something full-bodied". */
-export function parseAsk(text: string): Ask {
+export function parseAsk(asked: string): Ask {
+  const plain = tokens(asked).join(' ');
+  const magnum = MAGNUM_ASK.test(plain);
+  const text = magnum ? plain.replace(new RegExp(MAGNUM_ASK.source, 'g'), ' ') : asked;
   const folded = ` ${tokens(text).join(' ')} `;
   const foods: Pairing[] = [];
   const used = new Set<string>();
@@ -342,7 +350,7 @@ export function parseAsk(text: string): Ask {
     if (STOP.has(w) || w.length < 2) continue;
     words.push(PLACE_WORDS[w] ?? w);
   }
-  return { colour, body, foods, words, surprise };
+  return { colour, body, foods, words, surprise, ...(magnum ? { magnum } : {}) };
 }
 
 // Ranking ---------------------------------------------------------------------
@@ -591,6 +599,13 @@ export function recommend(items: CellarItem[], o: TonightOptions): TonightResult
     if (elsewhere.length > 0) pool = [];
   }
 
+  // A magnum asked for: only wines held in magnums or larger, when there are any
+  // (when there are none, the sommelier sees the sizes and says so).
+  if (o.ask.magnum) {
+    const big = pool.filter((i) => i.magnums + i.otherSizes > 0);
+    if (big.length > 0) pool = big;
+  }
+
   // Food named: keep to the colours that suit it, unless the owner chose a colour.
   const foods = o.ask.foods;
   let foodIgnored = false;
@@ -669,6 +684,8 @@ export function toCandidate(p: Pick): {
   ready: string;
   score: string | null;
   bottles: number;
+  magnums: number;
+  other_sizes: number;
 } {
   const i = p.item;
   return {
@@ -683,5 +700,7 @@ export function toCandidate(p: Pick): {
     ready: p.ready.label,
     score: i.scoreText,
     bottles: i.bottles,
+    magnums: i.magnums,
+    other_sizes: i.otherSizes,
   };
 }
