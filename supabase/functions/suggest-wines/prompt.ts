@@ -28,13 +28,30 @@ export type Candidate = {
   other_sizes?: number;
 };
 
-export type Suggestion = { picks: { id: string; why: string }[]; note: string | null };
+export type Suggestion = {
+  picks: { id: string; why: string }[];
+  note: string | null;
+  /** A one- or two-sentence reply to the ask itself, shown above the picks. */
+  answer?: string | null;
+};
+
+/** One earlier question and answer in the same conversation, oldest first. */
+export type Turn = {
+  question: string;
+  answer: string;
+  /** The bottles picked then: "id | 2015 Saxum Paderewski". */
+  picks: string[];
+};
+
+/** Earlier turns sent per ask; older ones are dropped. */
+export const MAX_TURNS = 5;
 
 export const SUGGESTION_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['picks', 'note'],
+  required: ['answer', 'picks', 'note'],
   properties: {
+    answer: { type: ['string', 'null'] },
     picks: {
       type: 'array',
       items: {
@@ -59,7 +76,12 @@ Rules:
 - When the owner's palate is given, prefer bottles that fit it, as a tie-breaker after food and readiness. If they ask to be surprised, choose good bottles outside their usual favourites instead. Never mention the profile itself.
 - "why" is one short sentence (under 20 words) in plain, warm language a non-expert enjoys: why this bottle with this dish tonight. No scores, no drinking-window years, no source names.
 - "note" is optional: one short sentence of serving advice that applies to the whole answer (decanting, temperature), or null.
-- If the ask is not about choosing a wine to drink, return no picks and a short friendly note.`;
+- "answer" is one or two short sentences (under 40 words) that reply to the ask directly, like a sommelier at the table: e.g. "Go with the Paderewski; it's the most savory of the four." Don't repeat the "why" lines. Null only when there are no picks and the note says it all.
+- If the ask is not about choosing a wine to drink, return no picks and a short friendly note.
+
+Conversations:
+- The owner may ask follow-ups. When earlier turns are given, the latest ask builds on them: carry over what still applies (the dish, the size, the occasion, the wines being discussed) unless they change it. "Which is best with lamb?" means which of the wines you just picked; "what about a white instead?" keeps the dish and size but switches colour.
+- To narrow down earlier picks, pick from those same bottles (their ids are given) and rank them. To tell them more about one, pick just that bottle and use "answer" to tell them.`;
 
 function sizeNote(c: Candidate): string {
   const parts = [
@@ -82,9 +104,25 @@ function line(c: Candidate): string {
   ].join(' | ');
 }
 
-export function userText(ask: string, candidates: Candidate[], palate?: string): string {
+function historyText(history: Turn[]): string {
+  if (!history.length) return '';
+  const turns = history.map(
+    (t) =>
+      `They asked: ${t.question}\nYou answered: ${t.answer || '(picks only)'}${
+        t.picks.length ? `\nYou picked (id | wine): ${t.picks.join('; ')}` : ''
+      }`,
+  );
+  return `Earlier in this conversation, oldest first:\n${turns.join('\n\n')}\n\n`;
+}
+
+export function userText(
+  ask: string,
+  candidates: Candidate[],
+  palate?: string,
+  history: Turn[] = [],
+): string {
   const taste = palate ? `\nThe owner's palate: ${palate}\n` : '';
-  return `Tonight's ask: ${ask}
+  return `${historyText(history)}${history.length ? 'Their follow-up' : "Tonight's ask"}: ${ask}
 ${taste}
 Bottles to choose from (id | wine | place | style | grapes | readiness | score | bottles and sizes):
 ${candidates.map(line).join('\n')}`;
@@ -143,7 +181,32 @@ export function cleanSuggestion(raw: unknown, candidates: Candidate[]): Suggesti
     if (picks.length >= MAX_PICKS) break;
   }
   const note = typeof o.note === 'string' && o.note.trim() ? o.note.trim().slice(0, 240) : null;
-  return { picks, note };
+  const answer =
+    typeof o.answer === 'string' && o.answer.trim() ? o.answer.trim().slice(0, 400) : null;
+  return { picks, note, answer };
+}
+
+/** Earlier turns from the app, cleaned and capped to the latest MAX_TURNS. */
+export function cleanHistory(v: unknown): Turn[] {
+  if (!Array.isArray(v)) return [];
+  const str = (x: unknown, max: number) =>
+    typeof x === 'string' ? x.replace(/\s+/g, ' ').trim().slice(0, max) : '';
+  const turns: Turn[] = [];
+  for (const t of v) {
+    if (!t || typeof t !== 'object') continue;
+    const o = t as Record<string, unknown>;
+    const question = str(o.question, 500);
+    if (!question) continue;
+    turns.push({
+      question,
+      answer: str(o.answer, 600),
+      picks: (Array.isArray(o.picks) ? o.picks : [])
+        .slice(0, 12)
+        .map((p) => str(p, 160))
+        .filter(Boolean),
+    });
+  }
+  return turns.slice(-MAX_TURNS);
 }
 
 /** The palate sentences from the app, kept short and on one line. */

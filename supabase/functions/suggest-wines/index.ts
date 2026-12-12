@@ -1,5 +1,6 @@
 // Supabase Edge Function: the Tonight sommelier. The app sends what Dan typed or
-// said ("lamb chops, something special") and a short list of his bottles that
+// said ("lamb chops, something special"), any earlier questions in the same
+// conversation (so follow-ups like "which is best with lamb?" work), and a short list of his bottles that
 // are ready to drink; Claude picks the best few and says why in one line each.
 // Signed-in users only (checked with Supabase Auth). The Anthropic key lives in
 // the project's Edge Function secrets as ANTHROPIC_API_KEY and never reaches the app.
@@ -9,6 +10,7 @@ import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
 
 import {
   cleanCandidate,
+  cleanHistory,
   cleanPalate,
   cleanSuggestion,
   MAX_CANDIDATES,
@@ -49,7 +51,7 @@ Deno.serve(async (req) => {
   }).auth.getUser(token);
   if (authError || !who?.user) return reply(401, { error: 'Sign in first.' });
 
-  let body: { ask?: unknown; candidates?: unknown; palate?: unknown };
+  let body: { ask?: unknown; candidates?: unknown; palate?: unknown; history?: unknown };
   try {
     body = await req.json();
   } catch {
@@ -61,8 +63,9 @@ Deno.serve(async (req) => {
     .filter((c): c is Candidate => c !== null)
     .slice(0, MAX_CANDIDATES);
   const palate = cleanPalate(body.palate);
+  const history = cleanHistory(body.history);
   if (!ask) return reply(400, { error: 'Say what you’re eating or in the mood for.' });
-  if (candidates.length === 0) return reply(200, { picks: [], note: null });
+  if (candidates.length === 0) return reply(200, { picks: [], note: null, answer: null });
 
   const client = new Anthropic({ apiKey });
   try {
@@ -76,7 +79,7 @@ Deno.serve(async (req) => {
         format: { type: 'json_schema', schema: SUGGESTION_SCHEMA },
       },
       system: SYSTEM,
-      messages: [{ role: 'user', content: userText(ask, candidates, palate) }],
+      messages: [{ role: 'user', content: userText(ask, candidates, palate, history) }],
     });
 
     if (response.stop_reason === 'refusal') {

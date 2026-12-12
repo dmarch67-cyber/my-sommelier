@@ -11,6 +11,7 @@ import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
 import {
   ANSWER_SCHEMA,
   cleanAnswer,
+  cleanHistory,
   cleanRows,
   contextText,
   DETAILS_TOOL,
@@ -75,6 +76,7 @@ Deno.serve(async (req) => {
     .slice(0, 20);
   const lookingAt = text(body.looking_at, 80) || null;
   const palate = text(body.palate, 1000) || undefined;
+  const history = cleanHistory(body.history);
   const year = typeof body.year === 'number' ? Math.round(body.year) : new Date().getFullYear();
 
   // Dishes for wine_details, read only when Claude asks for them.
@@ -98,7 +100,7 @@ Deno.serve(async (req) => {
 
   const client = new Anthropic({ apiKey });
   const messages: Anthropic.Beta.BetaMessageParam[] = [
-    { role: 'user', content: contextText({ question, cellars, lookingAt, year, palate }) },
+    { role: 'user', content: contextText({ question, cellars, lookingAt, year, palate, history }) },
   ];
   const lookups: FindInput[] = [];
   const usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, rounds: 0 };

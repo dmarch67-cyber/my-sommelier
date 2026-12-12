@@ -236,6 +236,7 @@ test('sommelier answers keep only bottles that were offered', async () => {
   assert.deepEqual(s, {
     picks: [{ id: 'v1', why: 'Lovely with lamb.' }],
     note: 'Decant for an hour.',
+    answer: null,
   });
   assert.equal(cleanSuggestion({ nope: true }, offered), null);
   assert.match(userText('lamb', offered), /v1 \| Ridge Monte Bello NV/);
