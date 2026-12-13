@@ -43,6 +43,7 @@ import {
   nameWords,
   type Page,
   PAGES_TOOL,
+  retryNote,
   robotsAllows,
   SEARCH_MODEL,
   SEARCH_SYSTEM,
@@ -57,6 +58,15 @@ const PER_PAGE = 3;
 const MAX_TOTAL_BYTES = 16_000_000; // keeps the request under Claude's size limit
 const MAX_BYTES = 3_500_000; // keeps the base64 under Claude's 5 MB image limit
 const MIN_BYTES = 6_000; // smaller is an icon or a thumbnail
+
+type Picture = {
+  url: string;
+  page: Page;
+  title: string;
+  host: string;
+  bytes: Uint8Array;
+  media: Media;
+};
 
 type Usage = {
   search_input: number;
@@ -145,49 +155,56 @@ Deno.serve(async (req) => {
     }
     const client = new Anthropic({ apiKey });
 
-    // 1. Find pages.
-    const pages = await findPages(client, wine, usage);
+    // 1. Find pages, 2. collect pictures from them, 3. look at them. If
+    //    nothing usable turns up, search once more for other pages and look
+    //    at those pictures together with any that matched the first time.
+    const words = nameWords(wine);
+    const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: 'user', content: describe(wine) }];
+    const pages = await findPages(client, messages, usage);
     if (pages === undefined) {
       await finish('failed', { error: 'search gave no answer' });
       return reply(502, { wine: wine.name, error: 'search gave no answer' });
     }
-
-    // 2. Collect pictures from them: a few per page, so every vintage's page
-    //    gets a look-in.
-    const words = nameWords(wine);
-    const pictures: { url: string; page: Page; title: string; bytes: Uint8Array; media: Media }[] =
-      [];
-    let totalBytes = 0;
-    for (const page of pages) {
-      if (pictures.length >= MAX_PICTURES) break;
-      const html = await readPage(page.url);
-      if (!html) continue;
-      usage.pages++;
-      const title = pageTitle(html);
-      let fromPage = 0;
-      for (const url of imageCandidates(html, page.url, words)) {
-        if (pictures.length >= MAX_PICTURES || fromPage >= PER_PAGE) break;
-        if (isBlocked(url) || pictures.some((p) => p.url === url)) continue;
-        const got = await download(url, page.url);
-        if (got && totalBytes + got.bytes.length <= MAX_TOTAL_BYTES) {
-          totalBytes += got.bytes.length;
-          pictures.push({ url, page, title, ...got });
-          fromPage++;
-        }
+    let pictures = await collect(pages, words, [], usage);
+    let look = pictures.length ? await lookAt(client, wine, pictures, usage) : null;
+    let picked = assign(
+      look,
+      pictures.length,
+      wine.vintages,
+      pictures.map((p) => p.host),
+    );
+    const tried = pages.map((p) => p.url);
+    if (picked.wine == null && picked.byVintage.size === 0) {
+      const last = messages[messages.length - 1];
+      if (last.role === 'user' && Array.isArray(last.content)) {
+        last.content.push({ type: 'text', text: retryNote(tried) });
+      } else {
+        messages.push({ role: 'user', content: retryNote(tried) });
+      }
+      const more = ((await findPages(client, messages, usage)) ?? []).filter(
+        (p) => !tried.includes(p.url),
+      );
+      tried.push(...more.map((p) => p.url));
+      const kept = pictures.filter((_, i) =>
+        look?.pictures.some((s) => s.number === i + 1 && s.matches && !s.placeholder),
+      );
+      const fresh = await collect(more, words, kept, usage);
+      if (fresh.length > kept.length) {
+        pictures = fresh;
+        look = await lookAt(client, wine, pictures, usage);
+        picked = assign(
+          look,
+          pictures.length,
+          wine.vintages,
+          pictures.map((p) => p.host),
+        );
       }
     }
     usage.pictures = pictures.length;
-    if (pictures.length === 0) {
-      await finish('none', { pages_tried: pages.map((p) => p.url) });
-      return reply(200, { wine: wine.name, result: 'none', pages, usage });
-    }
-
-    // 3. Look at them, and match pictures to vintages by the year on the label.
-    const look = await lookAt(client, wine, pictures, usage);
-    const { byVintage, wine: standIn } = assign(look, pictures.length, wine.vintages);
+    const { byVintage, wine: standIn } = picked;
     if (standIn == null && byVintage.size === 0) {
-      await finish('none', { look, pages_tried: pages.map((p) => p.url) });
-      return reply(200, { wine: wine.name, result: 'none', look, usage });
+      await finish('none', { look, pages_tried: tried });
+      return reply(200, { wine: wine.name, result: 'none', look, pages_tried: tried, usage });
     }
 
     // 4. Save them. Never over the owner's own photos.
@@ -329,10 +346,9 @@ async function claimNewVintage(db: any, accountId: string): Promise<string | nul
 /** Step 1: Haiku searches and returns candidate pages, or undefined if it never answers. */
 async function findPages(
   client: Anthropic,
-  wine: WineIn,
+  messages: Anthropic.Beta.BetaMessageParam[],
   usage: Usage,
 ): Promise<Page[] | undefined> {
-  const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: 'user', content: describe(wine) }];
   let nudged = false;
   for (let round = 0; round < 5; round++) {
     const message = await client.beta.messages
@@ -345,7 +361,7 @@ async function findPages(
           {
             type: 'web_search_20250305',
             name: 'web_search',
-            max_uses: 4,
+            max_uses: 5,
             blocked_domains: BLOCKED_DOMAINS,
           },
           PAGES_TOOL as unknown as Anthropic.Beta.BetaTool,
@@ -358,7 +374,15 @@ async function findPages(
     usage.search_output += message.usage.output_tokens;
     usage.searches += message.usage.server_tool_use?.web_search_requests ?? 0;
     const call = message.content.find((b) => b.type === 'tool_use' && b.name === PAGES_TOOL.name);
-    if (call && call.type === 'tool_use') return cleanPages(call.input);
+    if (call && call.type === 'tool_use') {
+      // Keep the conversation going, so a second search knows what was tried.
+      messages.push({ role: 'assistant', content: message.content });
+      messages.push({
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: call.id, content: 'Recorded.' }],
+      });
+      return cleanPages(call.input);
+    }
     if (message.stop_reason === 'pause_turn') {
       messages.push({ role: 'assistant', content: message.content });
       continue;
@@ -372,6 +396,37 @@ async function findPages(
     return undefined;
   }
   return undefined;
+}
+
+/** Step 2: read the pages and download a few likely pictures from each. */
+async function collect(
+  pages: Page[],
+  words: string[],
+  start: Picture[],
+  usage: Usage,
+): Promise<Picture[]> {
+  const pictures = [...start];
+  let totalBytes = pictures.reduce((n, p) => n + p.bytes.length, 0);
+  for (const page of pages) {
+    if (pictures.length >= MAX_PICTURES) break;
+    const html = await readPage(page.url);
+    if (!html) continue;
+    usage.pages++;
+    const title = pageTitle(html);
+    const host = new URL(page.url).hostname.replace(/^www\./, '');
+    let fromPage = 0;
+    for (const url of imageCandidates(html, page.url, words)) {
+      if (pictures.length >= MAX_PICTURES || fromPage >= PER_PAGE) break;
+      if (isBlocked(url) || pictures.some((p) => p.url === url)) continue;
+      const got = await download(url, page.url);
+      if (got && totalBytes + got.bytes.length <= MAX_TOTAL_BYTES) {
+        totalBytes += got.bytes.length;
+        pictures.push({ url, page, title, host, ...got });
+        fromPage++;
+      }
+    }
+  }
+  return pictures;
 }
 
 const robotsCache = new Map<string, string | null>();

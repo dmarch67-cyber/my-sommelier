@@ -105,9 +105,40 @@ test('gives each vintage the label showing its own year, close-ups first', () =>
   const bottleOnly = assign({ pictures: [seen(1, 2019, 'bottle')] }, 1, vintages);
   assert.deepEqual(Object.fromEntries(bottleOnly.byVintage), { v19: 1 });
   assert.equal(bottleOnly.wine, 1);
-  // A picture with no readable year (a shop's placeholder label) never stands in.
-  assert.equal(assign({ pictures: [seen(1, null, 'label')] }, 1, vintages).wine, null);
-  assert.equal(assign({ pictures: [seen(1, null, 'bottle')] }, 1, vintages).wine, null);
+  // A real label with no year on it (many never show one) can stand in,
+  // after any picture with a readable year.
+  assert.equal(assign({ pictures: [seen(1, null, 'bottle')] }, 1, vintages).wine, 1);
+  assert.equal(
+    assign({ pictures: [seen(1, null, 'label'), seen(2, 2015, 'bottle')] }, 2, vintages).wine,
+    2,
+  );
+  // A shop's made-up placeholder label never does.
+  const fake = { ...seen(1, null, 'bottle'), placeholder: true };
+  assert.equal(assign({ pictures: [fake] }, 1, vintages).wine, null);
+});
+
+test('uses an art-only label only when another website shows the same label', () => {
+  const art = (number: number, year: number | null, same_as: number[]) => ({
+    number,
+    shows: '',
+    matches: true,
+    year,
+    view: 'bottle' as const,
+    clear: true,
+    name_read: false,
+    placeholder: false,
+    same_as,
+  });
+  const vintages = [{ id: 'v23', year: 2023 }];
+  const look = { pictures: [art(1, 2023, [2]), art(2, null, [])] };
+  // Same website twice: not enough.
+  assert.equal(assign(look, 2, vintages, ['shop-a.com', 'shop-a.com']).wine, null);
+  // Two websites agree: used, and the 2023 label goes on the 2023 vintage.
+  const two = assign(look, 2, vintages, ['shop-a.com', 'shop-b.com']);
+  assert.deepEqual(Object.fromEntries(two.byVintage), { v23: 1 });
+  assert.equal(two.wine, 1);
+  // Without websites given, art-only labels are never used.
+  assert.equal(assign(look, 2, vintages).wine, null);
 });
 
 test('recognises picture formats from their bytes', () => {
