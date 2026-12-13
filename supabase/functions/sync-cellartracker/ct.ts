@@ -174,7 +174,63 @@ export type CtMatch = {
   scores: CtScore[];
   /** Where CellarTracker says the wine is from; blanks and "Unknown" left out. */
   place: CtPlace;
+  /** What one 750 ml bottle is worth today, or null when CellarTracker has no value. */
+  value: CtValue | null;
 };
+
+export type CtValue = {
+  value_750: number;
+  /** CellarTracker's own magnum value, when the export has a magnum row. */
+  value_1500?: number | null;
+  currency: string;
+  /** ct_community: average of what members paid recently; ct_auction: auction prices. */
+  source: 'ct_community' | 'ct_auction';
+};
+
+/** Bottle size in ml from the export's Size column ("750ml", "1.5L", "Magnum"). */
+export function sizeMl(raw: string | undefined): number | null {
+  const t = (raw ?? '').trim().toLowerCase();
+  if (!t) return 750;
+  const named: Record<string, number> = {
+    half: 375,
+    'half bottle': 375,
+    magnum: 1500,
+    'double magnum': 3000,
+    jeroboam: 3000,
+    imperial: 6000,
+    methuselah: 6000,
+  };
+  if (named[t]) return named[t];
+  const m = t.replace(',', '.').match(/^(\d+(?:\.\d+)?)\s*(ml|cl|l)\b/);
+  if (!m) return null;
+  const n = Number(m[1]);
+  const ml = m[2] === 'l' ? n * 1000 : m[2] === 'cl' ? n * 10 : n;
+  return ml >= 100 && ml <= 30000 ? Math.round(ml) : null;
+}
+
+function money(raw: string | undefined): number | null {
+  const n = Number((raw ?? '').replace(/[^0-9.]/g, ''));
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/**
+ * CellarTracker's value for the row, for a 750 ml bottle. The community value
+ * (recent member prices) comes first, then the auction value. The Valuation
+ * column is never used: it can fall back to the owner's own purchase price.
+ */
+export function rowValue(row: Record<string, string>): CtValue | null {
+  const community = money(row.CTValue);
+  const auction = money(row.WBValue);
+  const value = community ?? auction;
+  const ml = sizeMl(row.Size);
+  if (value == null || ml == null) return null;
+  const currency = (row.Currency ?? '').trim().toUpperCase();
+  return {
+    value_750: Math.round(((value * 750) / ml) * 100) / 100,
+    currency: /^[A-Z]{3}$/.test(currency) ? currency : 'USD',
+    source: community != null ? 'ct_community' : 'ct_auction',
+  };
+}
 
 export type CtPlace = {
   country: string | null;
@@ -237,6 +293,7 @@ export function rowFacts(row: Record<string, string>): Omit<CtMatch, 'vintage_id
     drink_to: from != null && to != null && to >= from ? to : null,
     scores,
     place: ctPlace(row),
+    value: rowValue(row),
   };
 }
 
@@ -282,6 +339,23 @@ export function matchRows(
     matches,
     unmatchedApp: vintages.length - matches.length,
     unmatchedCt: rows.filter((r) => !used.has(r)).length,
+  };
+}
+
+/**
+ * One value per vintage from all its export rows (one row per bottle size):
+ * the 750 ml row's value when there is one, and the magnum row's own value.
+ */
+export function vintageValue(rows: Record<string, string>[]): CtValue | null {
+  const sized = rows
+    .map((r) => ({ ml: sizeMl(r.Size), v: rowValue(r) }))
+    .filter((x): x is { ml: number; v: CtValue } => x.ml != null && x.v != null);
+  if (sized.length === 0) return null;
+  const base = sized.find((x) => x.ml === 750) ?? sized[0];
+  const magnum = sized.find((x) => x.ml === 1500 && x.v.currency === base.v.currency);
+  return {
+    ...base.v,
+    value_1500: magnum ? Math.round(magnum.v.value_750 * 2 * 100) / 100 : null,
   };
 }
 

@@ -23,6 +23,7 @@ import {
   moveSummary,
   type DrinkChoice,
 } from '../../logic/adding';
+import { sizeLines } from '../../logic/values';
 import { MAX_CONTENT_WIDTH, colors, fonts, radius, space } from '../../lib/theme';
 import {
   countsLine,
@@ -89,20 +90,10 @@ export default function WinePage() {
         cellarId,
         name,
         onOrderRows: cellarRows.filter((r) => r.quantity_on_order > 0),
+        sizes: sizeLines(cellarRows, data.rates),
         bottles: cellarRows.reduce((n, r) => n + r.quantity, 0),
         magnums: cellarRows.reduce((n, r) => n + (r.bottle_size_ml === 1500 ? r.quantity : 0), 0),
         onOrder: cellarRows.reduce((n, r) => n + r.quantity_on_order, 0),
-        prices: [
-          ...new Set(
-            cellarRows
-              .map((r) =>
-                formatPrice(r.unit_price, r.currency)?.concat(
-                  r.is_non_standard_size ? ` (${r.bottle_size_label.toLowerCase()})` : '',
-                ),
-              )
-              .filter(Boolean),
-          ),
-        ] as string[],
       }));
 
     // Other vintages of the same wine that are in the cellars.
@@ -378,9 +369,19 @@ export default function WinePage() {
               <View key={c.cellarId} style={[styles.cellarRow, i > 0 && styles.rowDivider]}>
                 <View style={{ flex: 1 }}>
                   <T variant="bodyStrong">{c.name}</T>
-                  {c.prices.length > 0 ? (
-                    <T variant="caption">Paid {c.prices.join(', ')} a bottle</T>
-                  ) : null}
+                  {c.sizes.length === 1 && !c.sizes[0].size
+                    ? [c.sizes[0].paid, c.sizes[0].value].filter(Boolean).map((line) => (
+                        <T key={line} variant="caption">
+                          {line}
+                        </T>
+                      ))
+                    : c.sizes
+                        .filter((l) => l.paid || l.value)
+                        .map((l) => (
+                          <T key={l.size ?? '750'} variant="caption">
+                            {[l.size ?? '750ml', l.paid, l.value].filter(Boolean).join(' · ')}
+                          </T>
+                        ))}
                 </View>
                 <View style={{ alignItems: 'flex-end', gap: space.xs }}>
                   <T variant="body">{countsLine(c)}</T>

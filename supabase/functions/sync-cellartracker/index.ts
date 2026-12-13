@@ -5,6 +5,8 @@
 // app's wines by name and vintage, and saves windows, scores (including
 // Vinous, when the owner has linked Vinous in CellarTracker), colour and
 // grapes through apply_cellartracker(). Bottle counts are never used.
+// Also saves what each wine is worth today (CellarTracker's community or
+// auction value) through apply_ct_values(), and the day's exchange rates.
 // Also brings in the owner's own tasting notes and scores (never anyone
 // else's) as tasting notes, for the palate profile.
 //
@@ -26,6 +28,7 @@ import {
   ownNotes,
   parseCsv,
   rowFacts,
+  vintageValue,
   type AppVintage,
   type CtMatch,
 } from './ct.ts';
@@ -39,7 +42,7 @@ const CORS = {
 const DEFAULT_OWNER_ACCOUNT = 'b7a2bb88-b2c5-41f4-862c-17d95cd24b01';
 // Bump when the matching changes, so the next app start re-runs the sync
 // instead of waiting a day.
-const MATCHER_VERSION = 5; // 5: also brings in the owner's own notes and scores
+const MATCHER_VERSION = 6; // 6: also saves what each wine is worth (CTValue / WBValue)
 const DAY_MS = 20 * 60 * 60 * 1000; // "once a day", with some slack
 
 function reply(status: number, body: unknown): Response {
@@ -47,6 +50,29 @@ function reply(status: number, body: unknown): Response {
     status,
     headers: { ...CORS, 'Content-Type': 'application/json' },
   });
+}
+
+/** Today's European Central Bank rates (per 1 USD), saved through save_fx_rates(). */
+async function saveRates(db: ReturnType<typeof createClient>): Promise<unknown> {
+  for (const url of [
+    'https://api.frankfurter.dev/v1/latest?base=USD',
+    'https://api.frankfurter.app/latest?from=USD',
+  ]) {
+    try {
+      const res = await fetch(url, { headers: { 'User-Agent': 'MySommelier/1.0' } });
+      if (!res.ok) continue;
+      const body = (await res.json()) as { date?: string; rates?: Record<string, number> };
+      if (!body.rates || typeof body.rates !== 'object') continue;
+      const { data, error } = await db.rpc('save_fx_rates', {
+        p_rates: body.rates,
+        p_as_of: body.date ?? null,
+      });
+      return error ? `save failed: ${error.message}` : { saved: data, as_of: body.date };
+    } catch {
+      // try the next address
+    }
+  }
+  return 'rates unavailable';
 }
 
 Deno.serve(async (req) => {
@@ -236,7 +262,32 @@ Deno.serve(async (req) => {
       claudeNote = String(e).slice(0, 200);
     }
   }
-  // 5. The owner's own notes and scores (their Notes export and the List's MY
+  // 5. What each wine is worth today, and the day's exchange rates so the app
+  // can show values in each cellar's currency. A failure here keeps the rest.
+  let values: unknown = null;
+  try {
+    const byWine = new Map<string, Record<string, string>[]>();
+    for (const r of rows) if (r.iWine) byWine.set(r.iWine, [...(byWine.get(r.iWine) ?? []), r]);
+    const list = matches
+      .map((m) => ({
+        vintage_id: m.vintage_id,
+        value: (m.ct_id ? vintageValue(byWine.get(m.ct_id) ?? []) : null) ?? m.value,
+      }))
+      .filter((m) => m.value)
+      .map((m) => ({ vintage_id: m.vintage_id, ...m.value }));
+    const { data, error } = await db.rpc('apply_ct_values', { p_values: list });
+    values = error ? `save failed: ${error.message}` : { found: list.length, saved: data };
+  } catch (e) {
+    values = String(e).slice(0, 200);
+  }
+  let rates: unknown = null;
+  try {
+    rates = await saveRates(db);
+  } catch (e) {
+    rates = String(e).slice(0, 200);
+  }
+
+  // 6. The owner's own notes and scores (their Notes export and the List's MY
   // column), for the palate profile. Only ever their own; a failure here
   // keeps everything above.
   let own: unknown = null;
@@ -287,6 +338,8 @@ Deno.serve(async (req) => {
     applied,
     places: placesApplied,
     own_notes: own,
+    values,
+    rates,
   };
   await log(true, summary);
   return reply(200, summary);

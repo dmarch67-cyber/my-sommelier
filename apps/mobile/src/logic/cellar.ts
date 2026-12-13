@@ -44,6 +44,14 @@ export type InventoryRow = {
   grapes?: string[];
   /** 'estimate' when the window was filled in automatically rather than from a critic. */
   drink_window_source?: string | null;
+  /** One 750 ml bottle today, in market_value_currency (CellarTracker); null when unknown. */
+  market_value?: number | null;
+  market_value_currency?: string | null;
+  market_value_source?: string | null;
+  /** CellarTracker's own magnum value, when it has one (else twice market_value). */
+  market_value_1500?: number | null;
+  /** The cellar's own currency, for showing values. */
+  cellar_currency?: string | null;
 };
 
 export type Score = {

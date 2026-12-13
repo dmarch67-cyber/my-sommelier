@@ -11,6 +11,9 @@ import {
   parseScore,
   ctPlace,
   rowFacts,
+  rowValue,
+  vintageValue,
+  sizeMl,
   words,
 } from '../../../supabase/functions/sync-cellartracker/ct.ts';
 
@@ -161,4 +164,45 @@ test('own notes: Notes export first, a bare MY score only when there is no note'
     },
     { vintage_id: 'v2', source_ref: 'score:2', tasted_on: null, rating: 91, notes: null },
   ]);
+});
+
+test('values: community first, then auction, per 750 ml, never Valuation', () => {
+  assert.deepEqual(
+    rowValue({ CTValue: '45.00', WBValue: '60', Valuation: '32', Currency: 'USD' }),
+    {
+      value_750: 45,
+      currency: 'USD',
+      source: 'ct_community',
+    },
+  );
+  assert.deepEqual(rowValue({ CTValue: '0', WBValue: '1,200', Currency: 'EUR' }), {
+    value_750: 1200,
+    currency: 'EUR',
+    source: 'ct_auction',
+  });
+  assert.equal(rowValue({ Valuation: '32', Currency: 'USD' }), null);
+  // A magnum row's value is halved for a 750 ml bottle.
+  assert.equal(rowValue({ CTValue: '300', Size: '1.5L' })?.value_750, 150);
+  assert.equal(sizeMl('750ml'), 750);
+  assert.equal(sizeMl('Magnum'), 1500);
+  assert.equal(sizeMl('37.5cl'), 375);
+  assert.equal(sizeMl('weird'), null);
+  assert.equal(rowFacts({ iWine: '1', CTValue: '20' }).value?.value_750, 20);
+});
+
+test("vintage value: the 750 ml row, plus the magnum row's own value", () => {
+  assert.deepEqual(
+    vintageValue([
+      { iWine: '1', Size: '1.5L', CTValue: '120', Currency: 'USD' },
+      { iWine: '1', Size: '750ml', CTValue: '50', Currency: 'USD' },
+    ]),
+    { value_750: 50, value_1500: 120, currency: 'USD', source: 'ct_community' },
+  );
+  assert.deepEqual(vintageValue([{ iWine: '1', Size: '1.5L', CTValue: '120' }]), {
+    value_750: 60,
+    value_1500: 120,
+    currency: 'USD',
+    source: 'ct_community',
+  });
+  assert.equal(vintageValue([{ iWine: '1' }]), null);
 });

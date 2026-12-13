@@ -15,6 +15,7 @@ import {
   type TastingNote,
 } from '../logic/cellar';
 import { buildProfile, type PalateProfile, type VintageDrinking } from '../logic/palate';
+import type { Rates } from '../logic/values';
 
 /**
  * Loads the signed-in account's cellar once and keeps it in memory. Dan's
@@ -48,6 +49,8 @@ type CellarData = {
   palate: PalateProfile;
   /** The signed-in user's account (for saving settings and new cellars). */
   accountId: string | null;
+  /** Exchange rates (units per 1 USD) for showing wine values in a cellar's currency. */
+  rates: Rates;
   /** That account's row (null until loaded). */
   account: { id: string; name: string } | null;
   /** Changes the quiz answers or "not really" lines: shown at once, saved in the background. */
@@ -107,6 +110,9 @@ const INVENTORY_COLUMNS = [
   'drink_window_source',
   'sub_region',
 ].join(',');
+
+/** Added with wine values; an older database without them still loads. */
+const VALUE_COLUMNS = 'market_value,market_value_currency,market_value_source,cellar_currency';
 
 const SCORE_COLUMNS =
   'id,vintage_id,source,source_detail,raw_value,value_low,value_high,is_plus,is_barrel_sample,scale_max,reviewed_on,drink_from,drink_to,url';
@@ -183,11 +189,34 @@ async function loadReviews(): Promise<Pick<Loaded, 'maturity' | 'critics'>> {
   };
 }
 
+/** Holdings with today's values, or without them on an older database. */
+async function loadInventory(): Promise<InventoryRow[]> {
+  try {
+    return await fetchAll<InventoryRow>(
+      'cellar_inventory',
+      `${INVENTORY_COLUMNS},${VALUE_COLUMNS}`,
+      'holding_id',
+    );
+  } catch {
+    return fetchAll<InventoryRow>('cellar_inventory', INVENTORY_COLUMNS, 'holding_id');
+  }
+}
+
+/** Exchange rates for showing values in each cellar's currency; none on an older database. */
+async function loadRates(): Promise<Rates> {
+  const rows = await fetchAll<{ currency: string; per_usd: number }>(
+    'fx_rates',
+    'currency,per_usd',
+    'currency',
+  ).catch(() => []);
+  return new Map(rows.map((r) => [r.currency, Number(r.per_usd)]));
+}
+
 async function loadAll(): Promise<Loaded> {
-  const [cellars, inventory, scores, accolades, notes, reviews, palate, labels, accounts] =
+  const [cellars, inventory, scores, accolades, notes, reviews, palate, labels, accounts, rates] =
     await Promise.all([
       fetchAll<Cellar>('cellars', 'id,name,location,currency,sort_order', 'sort_order'),
-      fetchAll<InventoryRow>('cellar_inventory', INVENTORY_COLUMNS, 'holding_id'),
+      loadInventory(),
       fetchAll<Score>('scores', SCORE_COLUMNS, 'id'),
       fetchAll<Accolade>('accolades', 'id,vintage_id,raw_text,publication,title,rank,year', 'id'),
       loadNotes(),
@@ -195,8 +224,10 @@ async function loadAll(): Promise<Loaded> {
       loadPalate(),
       loadLabels(),
       fetchAll<{ id: string; name: string }>('accounts', 'id,name', 'created_at'),
+      loadRates(),
     ]);
   return {
+    rates,
     status: 'ready',
     error: null,
     cellars,
@@ -226,6 +257,7 @@ export function CellarDataProvider({ children }: { children: ReactNode }) {
     drinking: [],
     palateSettings: null,
     account: null,
+    rates: new Map(),
   });
 
   const reload = useCallback(async () => {
