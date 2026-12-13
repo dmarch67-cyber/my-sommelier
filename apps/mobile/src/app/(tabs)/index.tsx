@@ -44,7 +44,8 @@ import {
   type StyleColour,
 } from '../../logic/tonight';
 
-const PAGE = 8;
+/** Wines listed before "Show more"; each tap adds this many again. */
+const PAGE = 25;
 /** Bottles offered to the sommelier per ask: the best matches first. */
 const SOMMELIER_CANDIDATES = 60;
 
